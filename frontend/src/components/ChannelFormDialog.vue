@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ImageHistory from './ui/ImageHistory.vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/resources'
 import { HttpError } from '../api/client'
 import { bytesToGb, gbToBytes } from '../lib/format'
@@ -216,6 +216,9 @@ async function save() {
     if (error instanceof HttpError) {
       errors.value = error.fields
       if (!Object.keys(error.fields).length) errors.value = { _form: error.message }
+      void nextTick(() =>
+        formRoot.value?.querySelector('.inline-error')?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
+      )
     } else errors.value = { _form: error instanceof Error ? error.message : '保存に失敗しました' }
   } finally {
     busy.value = false
@@ -431,9 +434,18 @@ async function save() {
             </label>
             <div class="field">
               <label for="cookie-profile">Cookie Profile</label>
-              <input id="cookie-profile" v-model="form.cookie_profile" />
+              <textarea
+                id="cookie-profile"
+                v-model="form.cookie_profile"
+                rows="3"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="Netscape 形式の Cookie テキストを貼り付け / サーバー上のファイルパス / chrome:プロファイル"
+                :aria-invalid="!!errors.cookie_profile"
+              />
+              <small v-if="errors.cookie_profile" class="inline-error" role="alert">{{ errors.cookie_profile }}</small>
               <small
-                >動画ダウンロード用の個別Cookieを指定できます。空欄なら設定画面のYouTube
+                >動画ダウンロード用の個別Cookieを指定できます。Netscape形式のテキストを貼り付けると、サーバー側に安全に保存されます（保存後はファイルのパスが表示されます）。空欄なら設定画面のYouTube
                 Cookieを使います。定期監視には使いません。</small
               >
             </div>

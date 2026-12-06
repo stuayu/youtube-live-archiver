@@ -79,9 +79,12 @@ def _patch_channel(ch: Channel, body: ChannelPatch, apply_existing: bool, db: Se
         if key in values and values[key] is not None and db.get(Storage, values[key]) is None:
             raise HTTPException(422, "保存先がありません")
     if "cookie_profile" in values:
-        from ..services.youtube import cookie_args
-        try: cookie_args(values["cookie_profile"])
-        except ValueError as exc: raise HTTPException(422, str(exc))
+        from ..services.youtube import cookie_args, materialize_cookie_profile
+        try:
+            values["cookie_profile"] = materialize_cookie_profile(values["cookie_profile"], ch.youtube_channel_id)
+            cookie_args(values["cookie_profile"])
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, detail={"error": str(exc), "fields": {"cookie_profile": str(exc)}})
     prior_enabled, prior_interval = ch.enabled, ch.poll_interval
     for key, value in values.items(): setattr(ch, key, value)
     if "enabled" in values and values["enabled"] and not prior_enabled:

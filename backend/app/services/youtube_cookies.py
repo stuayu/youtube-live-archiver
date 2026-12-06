@@ -97,6 +97,42 @@ def save(data: bytes) -> None:
         _cleanup_unused_snapshots(path.parent)
 
 
+def looks_like_cookie_text(value: str | None) -> bool:
+    """パスやブラウザ指定ではなく、Netscape 形式の Cookie 本文が貼り付けられたか。"""
+    text = (value or '').strip()
+    if '\n' not in text and '\t' not in text:
+        return False
+    return text.startswith('# Netscape') or text.startswith('# HTTP Cookie') or '\t' in text
+
+
+def channel_cookie_path(youtube_channel_id: str) -> Path:
+    import re
+    safe = re.sub(r'[^A-Za-z0-9_-]', '_', youtube_channel_id)[:64] or 'channel'
+    return cookie_path().parent / 'channels' / f'{safe}.txt'
+
+
+def save_channel_cookie(youtube_channel_id: str, text: str) -> Path:
+    """貼り付けられた Cookie 本文を検証し、チャンネル専用のファイルとして保存してそのパスを返す。"""
+    body = text.strip()
+    if not (body.startswith('# Netscape') or body.startswith('# HTTP Cookie')):
+        body = '# Netscape HTTP Cookie File\n' + body
+    content = _validated_cookie_data(body.replace('\r\n', '\n').encode('utf-8'))
+    path = channel_cookie_path(youtube_channel_id)
+    with _lock:
+        _protect_directory(path.parent.parent)
+        _protect_directory(path.parent)
+        descriptor, name = tempfile.mkstemp(prefix='.cookie-', dir=path.parent)
+        try:
+            with os.fdopen(descriptor, 'wb') as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+    return path
+
+
 def remove() -> None:
     with _lock:
         path = cookie_path()

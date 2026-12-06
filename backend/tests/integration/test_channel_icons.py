@@ -36,3 +36,32 @@ def test_icon_history_and_auto_recovery(client, channel, monkeypatch):
     assert client.get(items[1]["url"]).content == b"old"
     assert client.get(f"/api/channels/{channel}/avatar").content == b"new"
     assert not ci.allowed_icon_url("http://yt3.ggpht.com/x") and not ci.allowed_icon_url("https://evil.test/x")
+
+
+@pytest.mark.integration
+def test_cookie_profile_saved_normalized_and_errors_on_field(client, channel, tmp_path):
+    cookie = tmp_path / "cookies.txt"
+    cookie.write_text("# Netscape HTTP Cookie File")
+    saved = client.patch(f"/api/channels/{channel}", json={"cookie_profile": f'  "{cookie}"  '})
+    assert saved.status_code == 200 and saved.json()["cookie_profile"] == str(cookie)
+    assert client.patch(f"/api/channels/{channel}", json={"cookie_profile": ""}).json()["cookie_profile"] is None
+    missing = client.patch(f"/api/channels/{channel}", json={"cookie_profile": "C:\\nope\\cookies.txt"})
+    assert missing.status_code == 422 and "サーバー上に見つかりません" in missing.json()["fields"]["cookie_profile"]
+
+
+@pytest.mark.integration
+def test_cookie_profile_accepts_pasted_netscape_text(client, channel):
+    row = "\t".join([".youtube.com", "TRUE", "/", "TRUE", "2000000000", "SID", "secret"])
+    pasted = "# Netscape HTTP Cookie File\n\n" + row + "\n"
+    saved = client.patch(f"/api/channels/{channel}", json={"cookie_profile": pasted})
+    assert saved.status_code == 200
+    path = saved.json()["cookie_profile"]
+    assert path.endswith(".txt") and "secret" not in path
+    from pathlib import Path
+    assert "secret" in Path(path).read_text()
+    # ヘッダー無しで行だけ貼っても受け付ける
+    assert client.patch(f"/api/channels/{channel}", json={"cookie_profile": row + "\n" + row}).status_code == 200
+    bad = client.patch(f"/api/channels/{channel}", json={"cookie_profile": "a\tb\nc"})
+    assert bad.status_code == 422 and "cookie_profile" in bad.json()["fields"]
+    other = "\t".join([".example.com", "TRUE", "/", "TRUE", "2000000000", "X", "y"])
+    assert client.patch(f"/api/channels/{channel}", json={"cookie_profile": other + "\n"}).status_code == 422

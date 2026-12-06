@@ -123,13 +123,16 @@ def preview_channel(data: ChannelPreviewIn):
 
 @router.post("/channels")
 def add_channel(body: ChannelCreate, db: Session = Depends(get_db)):
-    from ..services.youtube import cookie_args
-    try: cookie_args(body.cookie_profile)
-    except ValueError as exc: raise HTTPException(422, str(exc))
     try:
         channel_id, canonical_url = resolve_channel(body.url)
     except Exception as exc:
         raise HTTPException(422, f"チャンネル解決に失敗しました: {exc}")
+    from ..services.youtube import cookie_args, materialize_cookie_profile
+    try:
+        body.cookie_profile = materialize_cookie_profile(body.cookie_profile, channel_id)
+        cookie_args(body.cookie_profile)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(422, detail={"error": str(exc), "fields": {"cookie_profile": str(exc)}})
     ch = db.scalar(select(Channel).where(Channel.youtube_channel_id == channel_id))
     values = body.model_dump(exclude={"url", "name"})
     values.update(youtube_channel_id=channel_id, url=canonical_url)

@@ -146,8 +146,25 @@ def upcoming_start_from_error(message: str, at: datetime) -> datetime | None:
     return at + timedelta(**{unit: int(match.group(2))})
 
 
+def normalize_cookie_profile(profile: str | None) -> str | None:
+    """前後の空白と、Windows の「パスのコピー」が付ける引用符を取り除く。空なら None。"""
+    value = (profile or "").strip()
+    while len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value or None
+
+
+def materialize_cookie_profile(value: str | None, youtube_channel_id: str) -> str | None:
+    """Cookie 本文が貼り付けられていればチャンネル専用ファイルに保存してそのパスを返す。
+    それ以外 (パス・chrome:…・空) は正規化だけ行う。形式不正は ValueError。"""
+    from .youtube_cookies import looks_like_cookie_text, save_channel_cookie
+    if looks_like_cookie_text(value):
+        return str(save_channel_cookie(youtube_channel_id, value))
+    return normalize_cookie_profile(value)
+
+
 def cookie_args(profile: str | None) -> list[str]:
-    profile = (profile or "").strip()
+    profile = normalize_cookie_profile(profile) or ""
     if not profile:
         from .youtube_cookies import cookie_path, configured
         return ["--cookies", str(cookie_path())] if configured() else []
@@ -155,6 +172,9 @@ def cookie_args(profile: str | None) -> list[str]:
         return ["--cookies", profile]
     if profile.split(":", 1)[0] in {"chrome", "chromium", "firefox", "edge", "brave", "opera", "vivaldi", "safari"}:
         return ["--cookies-from-browser", profile]
+    if "/" in profile or "\\" in profile or profile.lower().endswith(".txt"):
+        raise ValueError(f"Cookie ファイルがサーバー上に見つかりません: {profile}"
+                         "（録画サーバー側のパスを指定してください）")
     raise ValueError("Cookie Profile は cookie ファイルのパス、または chrome[:profile] 形式で指定してください")
 
 

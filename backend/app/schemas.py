@@ -392,7 +392,7 @@ class ChannelCreate(StrictInput):
     quality: str = Field(default="best", max_length=100)
     live_quality: str = Field(default="", max_length=500)
     archive_quality: str = Field(default="bv*[vcodec^=av01]+ba/bv*[vcodec^=vp9]+ba/bv*+ba/b", max_length=500)
-    cookie_profile: str | None = Field(default=None, max_length=200)
+    cookie_profile: str | None = Field(default=None, max_length=1_100_000)
     auto_protect_private: bool = True
     auto_protect_deleted: bool = True
     auto_protect_edited: bool = True
@@ -437,7 +437,7 @@ class ChannelPatch(StrictInput):
     quality: str | None = Field(default=None, max_length=100)
     live_quality: str | None = Field(default=None, max_length=500)
     archive_quality: str | None = Field(default=None, max_length=500)
-    cookie_profile: str | None = Field(default=None, max_length=200)
+    cookie_profile: str | None = Field(default=None, max_length=1_100_000)
     auto_protect_private: bool | None = None
     auto_protect_deleted: bool | None = None
     auto_protect_edited: bool | None = None
