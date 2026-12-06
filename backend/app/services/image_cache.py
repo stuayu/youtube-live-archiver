@@ -69,6 +69,31 @@ def fetch_image(url: str, root: str | Path, *, allowed, max_bytes: int,
         raise ValueError(f"{context} unavailable") from error
 
 
+def download_image_bytes(url: str, *, allowed, max_bytes: int, context: str, opener=None,
+                         timeout_seconds: float = IMAGE_TIMEOUT_SECONDS) -> tuple[bytes, str, str]:
+    """キャッシュを使わずに画像を取得する。(本体, 拡張子, content-type)。差し替え検知用。"""
+    if not allowed(url):
+        raise ValueError(f"unsupported {context} URL")
+    request = Request(url, headers={"User-Agent": "YouTubeLiveArchiver/1.0", "Cache-Control": "no-cache"})
+    try:
+        with (opener or urlopen)(request, timeout=timeout_seconds) as response:
+            if not allowed(response.geturl()):
+                raise ValueError(f"{context} redirect rejected")
+            length = response.headers.get("Content-Length")
+            if length and int(length) > max_bytes:
+                raise ValueError(f"{context} is too large")
+            body = response.read(max_bytes + 1)
+            if not body or len(body) > max_bytes:
+                raise ValueError(f"{context} is too large")
+            mime = response.headers.get("Content-Type", "").split(";", 1)[0].lower()
+            suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}.get(mime)
+            if suffix is None:
+                raise ValueError(f"unsupported {context} content type")
+            return body, suffix, mime
+    except (URLError, TimeoutError, OSError, ValueError) as error:
+        raise ValueError(f"{context} unavailable") from error
+
+
 def allowed_thumbnail_url(url: str | None) -> bool:
     if not url:
         return False

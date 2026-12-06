@@ -184,6 +184,27 @@ def channel_avatar(channel_id: int, db: Session = Depends(get_db)):
     db.close()
     return FileResponse(path)
 
+@router.get("/channels/{channel_id}/icons")
+def channel_icon_history(channel_id: int, db: Session = Depends(get_db)):
+    from ..models import ChannelIcon
+    ch = db.get(Channel, channel_id)
+    if not ch: raise HTTPException(404, "チャンネルがありません")
+    rows = db.scalars(select(ChannelIcon).where(ChannelIcon.channel_id == channel_id)
+                      .order_by(ChannelIcon.captured_at.desc(), ChannelIcon.id.desc())).all()
+    return {"items": [{"id": r.id, "captured_at": r.captured_at, "size": r.size, "source_url": r.source_url,
+                       "url": f"/api/channels/{channel_id}/icons/{r.id}",
+                       "current": r.file_path == ch.avatar_cache_path} for r in rows]}
+
+@router.get("/channels/{channel_id}/icons/{icon_id}")
+def channel_icon_generation(channel_id: int, icon_id: int, db: Session = Depends(get_db)):
+    from ..models import ChannelIcon
+    from ..services.channel_icons import icon_root
+    row = db.get(ChannelIcon, icon_id)
+    if not row or row.channel_id != channel_id: raise HTTPException(404, "アイコンがありません")
+    path = Path(row.file_path).resolve()
+    if icon_root().resolve() not in path.parents or not path.is_file(): raise HTTPException(404, "アイコンがありません")
+    return FileResponse(path, media_type=row.content_type, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
 @router.put("/channels/{channel_id}", response_model=ChannelOut)
 def update_channel(channel_id: int, body: ChannelPatch, apply_retention_to_existing: bool = False, db: Session = Depends(get_db)):
     ch = db.get(Channel, channel_id)

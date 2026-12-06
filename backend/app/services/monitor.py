@@ -340,7 +340,9 @@ def _handle_scan(db: Session, ch: Channel, entries: list[dict], channel_data: di
             continue
         if data:
             live_status = data.get("live_status")
-            video.raw_metadata = {**(video.raw_metadata or {}), "schedule_inspected_at": at.isoformat(), "live_status": live_status}
+            from .thumbnail_history import merge_stream_snapshot
+            video.raw_metadata = merge_stream_snapshot(
+                {**(video.raw_metadata or {}), "schedule_inspected_at": at.isoformat(), "live_status": live_status}, data)
             if live_status in ("is_live", "was_live", "post_live"):
                 _set_discovered(video, live_status)
             elif live_status == "is_upcoming":

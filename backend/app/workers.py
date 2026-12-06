@@ -430,6 +430,8 @@ def _inspect_waiting_video(video_pk: int, at: datetime) -> None:
         if not video or video.status != "WAITING_LIVE":
             return
         metadata = dict(video.raw_metadata or {})
+        from .services.thumbnail_history import merge_stream_snapshot
+        metadata = merge_stream_snapshot(metadata, result)
         if state == "is_live":
             video.status = "DISCOVERED"
             metadata["live_status"] = "is_live"
@@ -600,6 +602,16 @@ def retention_worker():
             except Exception as exc:
                 db.rollback()
                 log.warning("retention failed for video %s: %s", video_id, exc)
+
+
+def thumbnail_history_worker():
+    from .services.thumbnail_history import thumbnail_history_worker as run
+    run()
+
+
+def channel_icon_worker():
+    from .services.channel_icons import channel_icon_worker as run
+    run()
 
 
 def derived_cleanup_worker():

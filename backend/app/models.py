@@ -28,6 +28,7 @@ class Channel(Base):
     name: Mapped[str] = mapped_column(String(300))
     avatar_url: Mapped[str | None] = mapped_column(String(2000))
     avatar_cache_path: Mapped[str | None] = mapped_column(String(2000))
+    avatar_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     banner_url: Mapped[str | None] = mapped_column(String(2000))
     subscriber_count: Mapped[int | None] = mapped_column(BigInteger)
     video_count: Mapped[int | None] = mapped_column(BigInteger)
@@ -69,6 +70,19 @@ class Channel(Base):
     @property
     def has_avatar(self) -> bool:
         return bool(self.avatar_cache_path)
+
+
+class ChannelIcon(Base):
+    """チャンネルアイコンの世代。差し替え前の画像も確認できるように残す。"""
+    __tablename__ = "channel_icons"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"), index=True)
+    source_url: Mapped[str | None] = mapped_column(String(2000))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    file_path: Mapped[str] = mapped_column(String(2000))
+    content_type: Mapped[str] = mapped_column(String(40), default="image/jpeg")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class ChannelStat(Base):
@@ -127,6 +141,7 @@ class Video(Base):
     live_hls_path: Mapped[str | None] = mapped_column(String(2000))
     file_size: Mapped[int] = mapped_column(BigInteger, default=0)
     raw_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    thumbnail_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
     channel = relationship("Channel")
@@ -134,6 +149,20 @@ class Video(Base):
     remote_checks = relationship("RemoteCheck", cascade="all, delete-orphan")
     fingerprints = relationship("Fingerprint", cascade="all, delete-orphan")
     transcript_segments = relationship("TranscriptSegment", cascade="all, delete-orphan")
+
+
+class VideoThumbnail(Base):
+    """サムネイルの世代。配信枠の取り消しや投稿後の差し替えで YouTube 側から消えても残す。"""
+    __tablename__ = "video_thumbnails"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    video_id: Mapped[int] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), index=True)
+    source_url: Mapped[str | None] = mapped_column(String(2000))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    file_path: Mapped[str] = mapped_column(String(2000))
+    content_type: Mapped[str] = mapped_column(String(40), default="image/jpeg")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    video_status: Mapped[str | None] = mapped_column(String(40))
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class ProcessingJob(Base):

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ImageHistory from './ui/ImageHistory.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api } from '../api/resources'
 import { HttpError } from '../api/client'
@@ -459,6 +460,12 @@ async function save() {
             </div>
           </div>
         </fieldset>
+        <ImageHistory
+          v-if="props.channel"
+          :endpoint="`/channels/${props.channel.id}/icons`"
+          title="アイコン履歴"
+          round
+        />
       </div>
       <footer class="dialog-footer">
         <button type="button" class="button secondary" @click="emit('close')">キャンセル</button>

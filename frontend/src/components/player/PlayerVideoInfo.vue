@@ -2,6 +2,7 @@
 import { apiUrl } from '../../api/client'
 import type { Video } from '../../api/types'
 import { formatBytes, formatDate, formatDuration, formatMedia } from '../../lib/format'
+import ImageHistory from '../ui/ImageHistory.vue'
 import { protectionAction, protectionReason, videoStatus } from '../../lib/status'
 
 defineProps<{ video: Video; busy: boolean; note?: string }>()
@@ -73,5 +74,6 @@ const emit = defineEmits<{ action: [path: string, method?: string] }>()
       </button>
     </div>
     <p v-if="note" class="meta" role="status">{{ note }}</p>
+    <ImageHistory :endpoint="`/videos/${video.id}/thumbnails`" title="サムネイル履歴" />
   </section>
 </template>

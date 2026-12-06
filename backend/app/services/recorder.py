@@ -1560,6 +1560,9 @@ def _next_output_stem(video: Video, target: Path, profile: str) -> str:
     from .recovery import choose_recording_stem
     attempts = (video.raw_metadata or {}).get("attempts", [])
     live_stems = {item.get("stem") for item in attempts if item.get("profile") == "live"}
+    if (video.raw_metadata or {}).get("force_redownload"):
+        # 強制再取得: 既存の video.* を「取得済み」と見なされないよう別の出力名にする。
+        live_stems.add("video")
     return choose_recording_stem(target, profile, live_stems)
 
 
@@ -1686,7 +1689,8 @@ def record_video(video_id: int) -> None:
                     }
                 db.commit()
                 output_stem = _next_output_stem(v, target, profile)
-                v.raw_metadata = begin_attempt(v.raw_metadata or {}, output_stem, profile, v.recorded_at or now(),
+                v.raw_metadata = begin_attempt({k: x for k, x in (v.raw_metadata or {}).items() if k != "force_redownload"},
+                                               output_stem, profile, v.recorded_at or now(),
                                                from_start=live_from_start == "used")
                 db.commit()
                 proc, stderr, output_stem = _execute_attempt(

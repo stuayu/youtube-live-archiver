@@ -68,7 +68,13 @@ export const api = {
   processingJob: (id: string) => request<ProcessingJobDetail>(`/processing/jobs/${id}`),
   previewManualVideo: (url: string) =>
     request<ManualVideoPreview>('/videos/manual/preview', jsonBody({ url })),
-  addManualVideo: (body: { url: string; storage_id?: string | null; protected?: boolean }) =>
+  addManualVideo: (body: {
+    url: string
+    storage_id?: string | null
+    protected?: boolean
+    force?: boolean
+    quality?: string
+  }) =>
     request<ManualVideoResult>('/videos/manual', jsonBody(body)),
   count: (params: Record<string, string | number | boolean | null | undefined>) =>
     request<{ count: number }>(`/videos/count?${query(params)}`),

@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app.db import SessionLocal
-from app.models import AuditLog, Channel, Storage, Video
+from app.models import AuditLog, Channel, Storage, Video, now
 from app.workers import manual_video_worker
 
 
@@ -233,3 +233,79 @@ def test_upcoming_watch_sticks_to_overdue_channel_schedules(client, fake_youtube
         assert rows[disabled].status == "WAITING_LIVE"
     calls = json.dumps(fake_youtube.calls())
     assert future not in calls and disabled not in calls
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("deleted", ["DELETED_MANUALLY", "DELETED_BY_RETENTION"])
+def test_manual_add_restores_deleted_video(client, fake_youtube, deleted):
+    vid = "r12345678" + ("ab" if deleted == "DELETED_MANUALLY" else "cd")
+    state(fake_youtube, vid, "was_live")
+    first = client.post("/api/videos/manual", json={"url": vid})
+    assert first.status_code == 200
+    with SessionLocal() as db:
+        row = db.scalar(select(Video).where(Video.youtube_video_id == vid))
+        row.status, row.deleted_at, row.file_size = deleted, now(), 0
+        row_id = row.id
+        db.commit()
+    again = client.post("/api/videos/manual", json={"url": vid})
+    assert again.status_code == 200
+    assert again.json()["created"] is False and again.json()["restored"] is True
+    with SessionLocal() as db:
+        row = db.get(Video, row_id)
+        assert row.status == "DISCOVERED" and row.deleted_at is None
+        assert db.scalar(select(AuditLog).where(AuditLog.video_id == row_id, AuditLog.action == "MANUAL_RESTORE"))
+
+
+@pytest.mark.integration
+def test_manual_members_only_prefers_channel_cookie(client, monkeypatch):
+    import app.api.videos as videos
+    vid, channel_id = "mem12345678", "UC" + "k" * 22
+    with SessionLocal() as db:
+        db.add(Channel(youtube_channel_id=channel_id, url="https://www.youtube.com/channel/" + channel_id,
+                       name="Members", enabled=False, cookie_profile="/tmp/members-cookies.txt"))
+        db.commit()
+    def anonymous(url, profile=None):
+        raise RuntimeError("ERROR: Join this channel to get access to members-only content")
+    tried = []
+    def with_cookies(url, profile=None):
+        tried.append(profile)
+        return {"id": vid, "channel_id": channel_id, "channel": "Members", "title": "メン限", "live_status": "was_live",
+                "availability": "subscriber_only" if profile is None else "public", "duration": 10}
+    monkeypatch.setattr(videos, "inspect_youtube", anonymous)
+    monkeypatch.setattr(videos, "inspect_with_cookies", with_cookies)
+    preview = client.post("/api/videos/manual/preview", json={"url": vid})
+    assert preview.status_code == 200 and preview.json()["title"] == "メン限"
+    assert tried == ["/tmp/members-cookies.txt"]
+    added = client.post("/api/videos/manual", json={"url": vid})
+    assert added.status_code == 200 and added.json()["video"]["status"] == "DISCOVERED"
+    # Cookie を使っても取れなければ、従来どおりメンバー限定として拒否する
+    monkeypatch.setattr(videos, "inspect_with_cookies", lambda url, profile=None: None)
+    denied = client.post("/api/videos/manual/preview", json={"url": "mem12345679"})
+    assert denied.status_code == 422 and "メンバー限定" in denied.json()["fields"]["url"]
+
+
+@pytest.mark.integration
+def test_manual_force_redownload_with_quality(client, fake_youtube):
+    vid = "f12345678ab"
+    state(fake_youtube, vid, "was_live")
+    assert client.post("/api/videos/manual", json={"url": vid}).status_code == 200
+    with SessionLocal() as db:
+        row = db.scalar(select(Video).where(Video.youtube_video_id == vid))
+        row.status = "ACTIVE"
+        row_id = row.id
+        db.commit()
+    refused = client.post("/api/videos/manual", json={"url": vid})
+    assert refused.status_code == 409 and refused.json()["can_force"] is True
+    bad = client.post("/api/videos/manual", json={"url": vid, "force": True, "quality": "nope"})
+    assert bad.status_code == 422
+    ok = client.post("/api/videos/manual", json={"url": vid, "force": True, "quality": "720p"})
+    assert ok.status_code == 200 and ok.json()["forced"] is True
+    with SessionLocal() as db:
+        row = db.get(Video, row_id)
+        assert row.status == "DISCOVERED"
+        assert row.raw_metadata["quality"] == "720p" and row.raw_metadata["force_redownload"] is True
+        assert db.scalar(select(AuditLog).where(AuditLog.video_id == row_id, AuditLog.action == "MANUAL_REDOWNLOAD"))
+        row.status = "RECORDING"
+        db.commit()
+    running = client.post("/api/videos/manual", json={"url": vid, "force": True})
+    assert running.status_code == 409

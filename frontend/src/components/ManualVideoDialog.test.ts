@@ -2,8 +2,20 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ManualVideoDialog from './ManualVideoDialog.vue'
 
-const { previewManualVideo } = vi.hoisted(() => ({ previewManualVideo: vi.fn() }))
-vi.mock('../api/resources', () => ({ api: { previewManualVideo, addManualVideo: vi.fn() } }))
+const { previewManualVideo, addManualVideo } = vi.hoisted(() => ({
+  previewManualVideo: vi.fn(),
+  addManualVideo: vi.fn(),
+}))
+vi.mock('../api/resources', () => ({
+  api: {
+    previewManualVideo,
+    addManualVideo,
+    qualityPresets: vi.fn().mockResolvedValue([
+      { id: 'original', label: 'オリジナル', selector: '', description: '' },
+      { id: 'av1', label: 'AV1 優先', selector: 'x', description: '' },
+    ]),
+  },
+}))
 
 describe('ManualVideoDialog', () => {
   beforeEach(() => previewManualVideo.mockReset())
@@ -63,5 +75,28 @@ describe('ManualVideoDialog', () => {
     await image.trigger('error')
     expect(image.attributes('src')).toBe('/icon.svg')
     wrapper.unmount()
+  })
+
+  it('forces a re-download of a registered video with a quality profile', async () => {
+    previewManualVideo.mockResolvedValue({
+      video_id: 'abcdefghijk', title: 't', thumbnail: null,
+      channel: { youtube_channel_id: 'UC1', name: 'c', registered: true, monitored: true },
+      live_status: 'was_live', scheduled_start_at: null, duration: null,
+      action: 'download_archive', action_label: 'a',
+      existing: { id: '1', status: 'ACTIVE', status_label: '録画済み' },
+    })
+    addManualVideo.mockResolvedValue({ action: 'download_archive' })
+    const wrapper = mount(ManualVideoDialog, { props: { storages: [] }, attachTo: document.body })
+    await wrapper.get('input').setValue('abcdefghijk')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const add = wrapper.findAll('button').find((button) => button.text() === '追加')!
+    expect(add.attributes('disabled')).toBeDefined()
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await add.trigger('click')
+    await flushPromises()
+    expect(addManualVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ force: true, quality: 'av1' }),
+    )
   })
 })

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/resources'
 import { HttpError } from '../api/client'
 import { videoStatus } from '../lib/status'
-import type { ManualVideoPreview, Storage } from '../api/types'
+import type { ManualVideoPreview, QualityPreset, Storage } from '../api/types'
 
 const props = defineProps<{ storages: Storage[] }>()
 const emit = defineEmits<{ close: []; added: [target: 'upcoming' | 'videos'] }>()
@@ -22,13 +22,27 @@ const fallbackThumbnail = (event: Event) => {
     image.src = '/icon.svg'
   }
 }
+const NORMAL_STATES = ['WAITING_LIVE', 'SKIPPED', 'CANCELLED', 'DELETED_MANUALLY', 'DELETED_BY_RETENTION']
+// 録画済みなど登録済みの動画は、確認のうえ強制的に再取得できる（録画中だけは不可）。
+const needsForce = computed(
+  () => !!preview.value?.existing && !NORMAL_STATES.includes(preview.value.existing.status),
+)
+const forceDownload = ref(false)
+const presets = ref<QualityPreset[]>([])
+const quality = ref('av1')
 const allowed = computed(
   () =>
     !preview.value?.existing ||
-    ['WAITING_LIVE', 'SKIPPED', 'CANCELLED'].includes(preview.value.existing.status),
+    (needsForce.value
+      ? preview.value.existing.status !== 'RECORDING' && forceDownload.value
+      : true),
+)
+const blocked = computed(
+  () => !!preview.value?.existing && preview.value.existing.status === 'RECORDING',
 )
 function clearPreview() {
   preview.value = null
+  forceDownload.value = false
   fieldError.value = ''
 }
 
@@ -56,6 +70,7 @@ onMounted(() => {
   document.body.classList.add('dialog-open')
   root.value?.querySelector<HTMLInputElement>('input')?.focus()
   document.addEventListener('keydown', keydown)
+  api.qualityPresets().then((items) => (presets.value = items)).catch(() => undefined)
 })
 onBeforeUnmount(() => {
   document.body.classList.remove('dialog-open')
@@ -72,6 +87,9 @@ async function confirmUrl() {
   busy.value = true
   try {
     preview.value = await api.previewManualVideo(url.value)
+    forceDownload.value = false
+    // 既定: 配信中/予定はオリジナル、配信終了後は AV1 優先 高画質
+    quality.value = preview.value.action === 'download_archive' ? 'av1' : 'original'
   } catch (cause) {
     if (cause instanceof HttpError) fieldError.value = cause.fields.url || cause.message
     else fieldError.value = cause instanceof Error ? cause.message : '動画を確認できません'
@@ -88,6 +106,7 @@ async function add() {
       url: url.value,
       storage_id: storageId.value,
       protected: protectedVideo.value,
+      ...(needsForce.value ? { force: true, quality: quality.value } : {}),
     })
     emit('added', result.action === 'wait_live' ? 'upcoming' : 'videos')
   } catch (cause) {
@@ -157,11 +176,26 @@ function stateAction(item: ManualVideoPreview) {
             <p>{{ stateAction(preview) }}</p>
             <p v-if="preview.existing">
               登録済み: {{ videoStatus(preview.existing.status).label
-              }}<span v-if="!allowed">。この状態から追加できません</span>
+              }}<span v-if="blocked">。録画中のため追加できません</span
+              ><span v-else-if="needsForce">。強制的に再取得することもできます</span
+              ><span v-else-if="preview.existing.status.startsWith('DELETED')">。再取得して復活します</span>
             </p>
           </div>
         </div>
-        <template v-if="preview && allowed">
+        <template v-if="preview && needsForce && !blocked">
+          <label class="check-field"
+            ><input v-model="forceDownload" type="checkbox" />登録済みですが、強制的に再取得する</label
+          >
+          <label class="field"
+            >画質プロファイル（映像・音声）
+            <select v-model="quality" :disabled="!forceDownload">
+              <option v-for="preset in presets" :key="preset.id" :value="preset.id">
+                {{ preset.label }}
+              </option>
+            </select>
+          </label>
+        </template>
+        <template v-if="preview && allowed && !needsForce">
           <label class="field"
             >保存先
             <select v-model="storageId">

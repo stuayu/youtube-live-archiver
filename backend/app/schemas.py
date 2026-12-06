@@ -336,6 +336,8 @@ class ManualVideoPreviewIn(StrictInput):
 class ManualVideoIn(ManualVideoPreviewIn):
     storage_id: int | None = None
     protected: bool = False
+    force: bool = False
+    quality: str | None = Field(default=None, max_length=50)
 
 
 class RecordingRuleIn(StrictInput):

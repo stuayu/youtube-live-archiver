@@ -61,21 +61,12 @@ def refresh_channel_metadata(ch: Channel):
         db = object_session(ch)
         if db is not None:
             record_snapshot(db, ch, data)
-        if ch.avatar_url:
-            if db is not None and db.in_transaction():
+        if ch.avatar_url and db is not None:
+            if db.in_transaction():
                 db.commit()
             try:
-                folder = Path(settings.data_dir).resolve() / "channel-icons"
-                folder.mkdir(parents=True, exist_ok=True)
-                from ..services.image_cache import urlopen
-                with urlopen(ch.avatar_url, timeout=10) as response:
-                    payload = response.read(5 * 1024 * 1024 + 1)
-                    if len(payload) <= 5 * 1024 * 1024:
-                        content_type = response.headers.get_content_type()
-                        suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(content_type, ".img")
-                        target = folder / f"{ch.youtube_channel_id}{suffix}"
-                        target.write_bytes(payload)
-                        ch.avatar_cache_path = str(target)
+                from ..services.channel_icons import download_icon
+                download_icon(db, ch)
             except Exception:
                 pass
     except Exception:

@@ -7,7 +7,7 @@ from ..models import RemoteCheck
 from ..services.media import inspect_media, source_media, video_playback_metadata
 from ..services.manual_video import parse_video_url, canonical_video_url, action_for_live_status
 from ..services.image_cache import allowed_thumbnail_url, resolve_thumbnail
-from ..services.youtube import inspect as inspect_youtube, classify_ytdlp_error
+from ..services.youtube import inspect as inspect_youtube, inspect_with_cookies, classify_ytdlp_error
 from ..schemas import ManualVideoPreviewIn, ManualVideoIn
 from datetime import timezone
 import re
@@ -22,17 +22,63 @@ def _manual_action_label(action: str) -> str:
             "download_archive": "配信終了 → アーカイブをダウンロード"}[action]
 
 
-def _manual_inspect(url: str) -> tuple[str, dict]:
+_MEMBERS_AVAILABILITY = ("subscriber_only", "needs_subscription")
+
+
+def _members_cookie_candidates(db: Session, video_id: str, data: dict | None) -> list[str | None]:
+    """メン限動画用の Cookie 候補。登録済み動画/チャンネルの個別 Cookie を優先し、
+    最後に全体設定の Cookie (None) を試す。"""
+    candidates: list[str | None] = []
+
+    def add(profile):
+        profile = (profile or "").strip() or None
+        if profile and profile not in candidates:
+            candidates.append(profile)
+
+    existing = db.scalar(select(Video).where(Video.youtube_video_id == video_id))
+    if existing and existing.channel:
+        add(existing.channel.cookie_profile)
+    channel_youtube_id = str((data or {}).get("channel_id") or (data or {}).get("uploader_id") or "")
+    if channel_youtube_id:
+        add(db.scalar(select(Channel.cookie_profile).where(Channel.youtube_channel_id == channel_youtube_id)))
+    for profile in db.scalars(select(Channel.cookie_profile).where(Channel.cookie_profile.is_not(None)).distinct()):
+        add(profile)
+    return [*candidates, None]
+
+
+def _inspect_members_with_cookies(db: Session, video_id: str, data: dict | None) -> dict | None:
+    url = canonical_video_url(video_id)
+    for profile in _members_cookie_candidates(db, video_id, data):
+        found = inspect_with_cookies(url, profile)
+        if found is not None and found.get("availability") not in _MEMBERS_AVAILABILITY:
+            found["_cookie_profile"] = profile
+            return found
+    return None
+
+
+def _manual_inspect(url: str, db: Session) -> tuple[str, dict]:
     try:
         video_id = parse_video_url(url)
     except ValueError as exc:
         _manual_error_fields("url", str(exc))
+    data = None
+    error = None
     try:
         data = inspect_youtube(canonical_video_url(video_id), None)
     except Exception as exc:
-        classified = classify_ytdlp_error(str(exc))
+        error = exc
+    members = (data is not None and data.get("availability") in _MEMBERS_AVAILABILITY) or \
+        (error is not None and classify_ytdlp_error(str(error)) == "MEMBERS_ONLY")
+    if members:
+        # メン限動画は個別チャンネル設定の Cookie を優先して取得し直す。
+        with_cookies = _inspect_members_with_cookies(db, video_id, data)
+        if with_cookies is not None:
+            return video_id, with_cookies
+    if error is not None:
+        classified = classify_ytdlp_error(str(error))
         messages = {"PRIVATE": "この動画は非公開です", "DELETED": "この動画は削除済みです",
-                    "MEMBERS_ONLY": "この動画はメンバー限定です", "RATE_LIMITED": "YouTube のアクセス制限中です",
+                    "MEMBERS_ONLY": "この動画はメンバー限定です（メンバーシップ参加済みの Cookie を個別チャンネル設定に登録してください）",
+                    "RATE_LIMITED": "YouTube のアクセス制限中です",
                     "UNAVAILABLE": "この動画を取得できません"}
         _manual_error_fields("url", messages.get(classified, "この動画を取得できません"))
     return video_id, data
@@ -58,7 +104,7 @@ def video_status_label(status: str) -> str:
 
 @router.post("/videos/manual/preview")
 def preview_manual_video(body: ManualVideoPreviewIn, db: Session = Depends(get_db)):
-    video_id, data = _manual_inspect(body.url)
+    video_id, data = _manual_inspect(body.url, db)
     live_status = _manual_live_status(data)
     action = action_for_live_status(live_status)
     channel_youtube_id = str(data.get("channel_id") or data.get("uploader_id") or "")
@@ -91,22 +137,65 @@ def manual_video_thumbnail(video_id: str):
 
 @router.post("/videos/manual")
 def add_manual_video(body: ManualVideoIn, db: Session = Depends(get_db)):
-    video_id, data = _manual_inspect(body.url)
+    from ..services.quality import PRESET_MAP
+    if body.quality is not None and body.quality not in PRESET_MAP:
+        _manual_error_fields("quality", "画質プロファイルが不正です")
+    video_id, data = _manual_inspect(body.url, db)
     if body.storage_id is not None and db.get(Storage, body.storage_id) is None:
         _manual_error_fields("storage_id", "指定した保存先がありません")
     live_status = _manual_live_status(data)
     action = action_for_live_status(live_status)
     existing = db.scalar(select(Video).where(Video.youtube_video_id == video_id))
     if existing:
-        if existing.status not in ("WAITING_LIVE", "SKIPPED", "CANCELLED"):
-            raise HTTPException(409, detail={"error": f"この動画は登録済みです（状態: {video_status_label(existing.status)}）", "video_id": video_id})
+        revived = existing.status in ("DELETED_BY_RETENTION", "DELETED_MANUALLY")
+        forced = body.force and not revived and existing.status not in ("WAITING_LIVE", "SKIPPED", "CANCELLED")
+        if forced:
+            from ..services.locks import default_locks, recorder_lock
+            namespace, key = recorder_lock(existing.youtube_video_id)
+            with default_locks.acquire(namespace, key) as lease:
+                if not lease.acquired or (db.refresh(existing) or existing.status == "RECORDING"):
+                    raise HTTPException(409, detail={"error": "録画中のため再取得できません。先に停止してください", "video_id": video_id})
+        elif not revived and existing.status not in ("WAITING_LIVE", "SKIPPED", "CANCELLED"):
+            raise HTTPException(409, detail={"error": f"この動画は登録済みです（状態: {video_status_label(existing.status)}）", "video_id": video_id, "can_force": existing.status != "RECORDING"})
+        previous_status = existing.status
+        if revived:
+            # 削除済みの動画は既存の行(チャンネル・文字起こし以外の履歴)を引き継いで復活させる。
+            existing.deleted_at = None
+            existing.deletion_candidate_at = None
+            existing.deletion_after = None
+            existing.retention_expires_at = None
+            existing.file_path = None
+            existing.live_hls_path = None
+            existing.file_size = 0
+            existing.is_partial = False
+            existing.recovery_attempts = 0
+            existing.next_recovery_at = None
+            existing.remote_status = "UNKNOWN"
+            if body.storage_id is not None:
+                existing.storage_id = body.storage_id
+            if body.protected:
+                existing.protected, existing.protection_reason, existing.protected_at = True, "MANUAL", now()
+            db.add(AuditLog(video_id=existing.id, channel_id=existing.channel_id, action="MANUAL_RESTORE",
+                            reason=action, details={"previous_status": previous_status}))
+        if forced:
+            db.add(AuditLog(video_id=existing.id, channel_id=existing.channel_id, action="MANUAL_REDOWNLOAD",
+                            reason=action, details={"previous_status": previous_status, "quality": body.quality}))
+            existing.recording_finished_at = None
+            existing.next_recovery_at = None
+            existing.recovery_attempts = 0
         existing.status = "WAITING_LIVE" if action == "wait_live" else "DISCOVERED"
-        existing.raw_metadata = {**(existing.raw_metadata or {}), "live_status": live_status or "was_live",
-                                 "manual": True, "manual_added_at": now().isoformat(), "schedule_enabled": True}
+        metadata = {**(existing.raw_metadata or {}), "live_status": live_status or "was_live",
+                    "manual": True, "manual_added_at": now().isoformat(), "schedule_enabled": True}
+        if forced:
+            metadata = {k: v for k, v in metadata.items() if k not in ("user_stopped", "recovery_exhausted", "recorder_crash_count")}
+            metadata["force_redownload"] = True
+        if body.quality is not None:
+            metadata["quality"] = body.quality
+        existing.raw_metadata = metadata
         db.commit()
         out = VideoOut.model_validate(existing).model_dump()
         out["manual"] = True
-        return {"video": out, "action": action, "created": False, "channel_created": False}
+        return {"video": out, "action": action, "created": False, "restored": revived, "forced": forced, "channel_created": False}
     channel_id = str(data.get("channel_id") or data.get("uploader_id") or "")
     if not channel_id:
         _manual_error_fields("url", "動画のチャンネル情報を取得できません")
@@ -114,7 +203,8 @@ def add_manual_video(body: ManualVideoIn, db: Session = Depends(get_db)):
     channel_created = channel is None
     if channel is None:
         channel = Channel(youtube_channel_id=channel_id, url=f"https://www.youtube.com/channel/{channel_id}",
-                          name=data.get("channel") or data.get("uploader") or channel_id, enabled=False)
+                          name=data.get("channel") or data.get("uploader") or channel_id, enabled=False,
+                          cookie_profile=data.get("_cookie_profile"))
         db.add(channel)
         db.flush()
         db.commit()
@@ -127,6 +217,8 @@ def add_manual_video(body: ManualVideoIn, db: Session = Depends(get_db)):
     scheduled_at = datetime.fromtimestamp(scheduled, timezone.utc) if scheduled and action == "wait_live" else None
     metadata = {"live_status": live_status if action != "download_archive" else "was_live", "manual": True,
                 "manual_added_at": now().isoformat(), "schedule_enabled": True}
+    if body.quality is not None:
+        metadata["quality"] = body.quality
     title = data.get("title") or ""
     if live_status == "is_live":
         title = re.sub(r" \d{4}-\d{2}-\d{2} \d{2}:\d{2}$", "", title)
@@ -846,6 +938,31 @@ def video_thumbnail(video_id: int, db: Session = Depends(get_db)):
     if not thumb:
         raise HTTPException(404, "サムネイルがありません")
     return FileResponse(thumb, headers={"Cache-Control": "public, max-age=3600"})
+
+@router.get("/videos/{video_id}/thumbnails")
+def video_thumbnail_history(video_id: int, db: Session = Depends(get_db)):
+    from ..models import VideoThumbnail
+    video = db.get(Video, video_id)
+    if not video: raise HTTPException(404, "動画がありません")
+    rows = db.scalars(select(VideoThumbnail).where(VideoThumbnail.video_id == video_id)
+                      .order_by(VideoThumbnail.captured_at.desc(), VideoThumbnail.id.desc())).all()
+    return {"items": [{"id": r.id, "captured_at": r.captured_at, "size": r.size, "video_status": r.video_status,
+                       "content_type": r.content_type, "url": f"/api/videos/{video_id}/thumbnails/{r.id}"} for r in rows],
+            "stream_snapshot": (video.raw_metadata or {}).get("stream_snapshot"),
+            "checked_at": video.thumbnail_checked_at}
+
+
+@router.get("/videos/{video_id}/thumbnails/{thumbnail_id}")
+def video_thumbnail_generation(video_id: int, thumbnail_id: int, db: Session = Depends(get_db)):
+    from ..models import VideoThumbnail
+    from ..services.thumbnail_history import history_root
+    row = db.get(VideoThumbnail, thumbnail_id)
+    if not row or row.video_id != video_id: raise HTTPException(404, "サムネイルがありません")
+    path = Path(row.file_path).resolve()
+    if history_root().resolve() not in path.parents or not path.is_file():
+        raise HTTPException(404, "サムネイルがありません")
+    return FileResponse(path, media_type=row.content_type, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
 
 PROTECTABLE_STATUSES = ("ACTIVE", "DELETE_ELIGIBLE", "PROTECTION_PENDING", "VERIFYING_REMOTE")
 

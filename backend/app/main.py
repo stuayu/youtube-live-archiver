@@ -15,7 +15,8 @@ from .config import configure_logging
 configure_logging()
 from .api import router
 from .workers import (channel_monitor, recorder_worker, retention_worker, protection_worker,
-                      recovery_worker, integrity_worker, derived_cleanup_worker, upcoming_watch_worker)
+                      recovery_worker, integrity_worker, derived_cleanup_worker, upcoming_watch_worker,
+                      thumbnail_history_worker, channel_icon_worker)
 from .services.processing import processing_worker, summary_worker
 from .services.chat import chat_replay_worker
 from .services.edit_analysis import worker as edit_analysis_worker
@@ -35,7 +36,7 @@ _tool_cache: dict | None = None
 _job_intervals = {"channel-monitor": 5, "recorder": 5, "upcoming-watch": 15,
                   "retention": 900, "derived-cleanup": 86400, "protection": 21600,
                   "recording-recovery": 60, "recording-integrity": 1800,
-                  "processing-queue": 10, "summary-queue": 30, "chat-replay": 60, "yt-dlp-version": 86400}
+                  "processing-queue": 10, "thumbnail-history": 300, "channel-icons": 1800, "summary-queue": 30, "chat-replay": 60, "yt-dlp-version": 86400}
 
 
 def _tracked_job(job_id: str, callback):
@@ -128,6 +129,10 @@ async def lifespan(app: FastAPI):
         scheduler.add_job(_tracked_job("recorder", recorder_worker), "interval", seconds=5, id="recorder", max_instances=1, coalesce=True, misfire_grace_time=3)
         scheduler.add_job(_tracked_job("retention", retention_worker), "interval", minutes=15,
                           id="retention", max_instances=1, coalesce=True, misfire_grace_time=60)
+        scheduler.add_job(_tracked_job("thumbnail-history", thumbnail_history_worker), "interval", minutes=5,
+                          id="thumbnail-history", max_instances=1, coalesce=True, misfire_grace_time=60)
+        scheduler.add_job(_tracked_job("channel-icons", channel_icon_worker), "interval", minutes=30,
+                          id="channel-icons", max_instances=1, coalesce=True, misfire_grace_time=120)
         scheduler.add_job(_tracked_job("derived-cleanup", derived_cleanup_worker), "interval", hours=24,
                           id="derived-cleanup", max_instances=1, coalesce=True, misfire_grace_time=300)
         scheduler.add_job(_tracked_job("protection", protection_worker), "interval", hours=6,

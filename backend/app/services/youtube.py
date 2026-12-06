@@ -201,6 +201,23 @@ def inspect(url: str, cookie_profile: str | None = None) -> dict:
     raise RuntimeError((result.stderr or "yt-dlp failed")[-2000:])
 
 
+def inspect_with_cookies(url: str, cookie_profile: str | None = None) -> dict | None:
+    """Cookie だけで取得する (メンバー限定動画用)。Cookie 未設定や取得失敗は None。"""
+    args = ["--no-warnings", "--dump-single-json", "--skip-download", "--ignore-no-formats-error",
+            *downloader_args(), url]
+    try:
+        result = run_ytdlp_with_cookies(args, cookie_profile, timeout=settings.remote_timeout_seconds)
+    except Exception:
+        return None
+    if result is None or result.returncode != 0:
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and not _degraded_metadata(data) else None
+
+
 _TAB_SUFFIXES = ("/streams", "/videos", "/live", "/shorts", "/playlists", "/featured")
 
 
